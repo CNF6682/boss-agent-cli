@@ -23,6 +23,7 @@ HOME_URL = "https://www.zhipin.com/"
 # 超时常量
 _CDP_PROBE_TIMEOUT = 3           # CDP 探测 HTTP 超时（秒）
 _NAV_TIMEOUT_MS = 15000          # 页面导航超时（毫秒）
+_POST_NAV_WAIT_MS = 5000         # 导航后页面稳定等待（毫秒）
 
 # macOS / Linux / Windows Chrome user data 默认路径
 _CHROME_USER_DATA_CANDIDATES = [
@@ -212,11 +213,53 @@ class BrowserSession:
 			for name, value in self._cookies.items()
 		])
 		self._page = self._context.new_page()
-		self._page.goto(HOME_URL, wait_until="domcontentloaded")
-		self._page.wait_for_load_state("networkidle")
+		self._prepare_page(self._page, HOME_URL)
 		self._started = True
 		self._is_cdp = False
 		self._log("[boss] CDP 不可用（提示：需以 --remote-debugging-port=9222 启动 Chrome），降级到 headless patchright")
+
+	@staticmethod
+	def _prepare_page(page: Any, url: str) -> None:
+		"""尽力让页面进入可执行 fetch 的状态，不强依赖 networkidle。
+
+		BOSS 页面常有常驻轮询；networkidle 超时不应阻断后续请求。
+		"""
+		try:
+			page.goto(url, wait_until="commit", timeout=_NAV_TIMEOUT_MS)
+		except Exception:
+			pass
+		try:
+			page.wait_for_load_state("domcontentloaded", timeout=_POST_NAV_WAIT_MS)
+		except Exception:
+			pass
+		try:
+			page.wait_for_load_state("networkidle", timeout=_POST_NAV_WAIT_MS)
+		except Exception:
+			pass
+
+	@staticmethod
+	def _absolute_url(url: str) -> str:
+		if url.startswith("http://") or url.startswith("https://"):
+			return url
+		if url.startswith("/"):
+			return f"{endpoints.BASE_URL}{url}"
+		return f"{endpoints.BASE_URL}/{url}"
+
+	def _ensure_referer_page(self, referer: str) -> str:
+		"""确保当前 page 真正位于目标 referer 页面上。
+
+		仅伪造 Referer header 不足以通过 BOSS 的环境校验；需要先进入对应页面，
+		让站点脚本生成搜索/推荐所需的环境 token（如 __zp_stoken__）。
+		"""
+		referer_url = self._absolute_url(referer)
+		current_url = ""
+		try:
+			current_url = cast("str", self._page.url)
+		except Exception:
+			current_url = ""
+		if not current_url.startswith(referer_url):
+			self._prepare_page(self._page, referer_url)
+		return referer_url
 
 	# ── Core request via browser fetch() ─────────────────────────────
 
@@ -225,6 +268,7 @@ class BrowserSession:
 		self._throttle.wait()
 
 		referer = endpoints.REFERER_MAP.get(url, f"{endpoints.BASE_URL}/")
+		referer_url = self._ensure_referer_page(referer)
 
 		# Bridge 模式：通过扩展 fetch
 		if self._is_bridge and self._bridge_client:
@@ -236,7 +280,7 @@ class BrowserSession:
 				full_url,
 				method=method,
 				data=data,
-				referer=referer,
+				referer=referer_url,
 			)
 			self._throttle.mark()
 			return cast("dict[str, Any]", result)
@@ -279,7 +323,7 @@ class BrowserSession:
 					return {code: -1, message: e.message, zpData: {}};
 				}
 			}
-		""", {"method": method, "url": url, "params": params or {}, "data": data, "referer": referer})
+		""", {"method": method, "url": url, "params": params or {}, "data": data, "referer": referer_url})
 
 		self._throttle.mark()
 		return cast("dict[str, Any]", result)

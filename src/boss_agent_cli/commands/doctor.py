@@ -13,6 +13,32 @@ from boss_agent_cli.auth.manager import AuthManager
 from boss_agent_cli.display import handle_output, render_simple_list
 
 
+def _find_browser_binary() -> str | None:
+	chrome_bins = [
+		"google-chrome",
+		"google-chrome-stable",
+		"chromium",
+		"chromium-browser",
+		"chrome",
+		"msedge",
+	]
+	for name in chrome_bins:
+		path = shutil.which(name)
+		if path:
+			return path
+
+	macos_app_bins = [
+		Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+		Path("/Applications/Chromium.app/Contents/MacOS/Chromium"),
+		Path("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
+	]
+	for path in macos_app_bins:
+		if path.exists():
+			return str(path)
+
+	return None
+
+
 @click.command("doctor")
 @click.pass_context
 def doctor_cmd(ctx: click.Context) -> None:
@@ -66,15 +92,7 @@ def doctor_cmd(ctx: click.Context) -> None:
 		"运行 patchright install chromium 安装浏览器内核",
 	)
 
-	chrome_bins = [
-		"google-chrome",
-		"google-chrome-stable",
-		"chromium",
-		"chromium-browser",
-		"chrome",
-		"msedge",
-	]
-	chrome_path = next((shutil.which(name) for name in chrome_bins if shutil.which(name)), None)
+	chrome_path = _find_browser_binary()
 	add_check(
 		"browser",
 		"ok" if chrome_path else "warn",

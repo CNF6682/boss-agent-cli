@@ -6,6 +6,7 @@ from patchright.sync_api import sync_playwright
 
 LOGIN_PAGE_URL = "https://www.zhipin.com/web/user/"
 HOME_URL = "https://www.zhipin.com/"
+GEEK_JOB_PAGE_URL = "https://www.zhipin.com/web/geek/job"
 _DEFAULT_CDP_URL = "http://localhost:9222"
 
 # 超时常量（秒/毫秒）
@@ -13,6 +14,7 @@ _CDP_PROBE_TIMEOUT = 3           # CDP 探测 HTTP 超时（秒）
 _NAV_TIMEOUT_MS = 15000          # 页面导航超时（毫秒）
 _POST_LOGIN_WAIT = 3             # 登录成功后等待 cookie 传播（秒）
 _STOKEN_GENERATION_WAIT = 2      # stoken 生成等待（秒）
+_POST_NAV_WAIT_MS = 5000         # 登录后页面稳定等待（毫秒）
 
 
 def probe_cdp(cdp_url: str | None = None) -> str | None:
@@ -67,11 +69,14 @@ def login_via_cdp(*, cdp_url: str | None = None, timeout: int = 120) -> dict[str
 
 	all_cookies = {c["name"]: c["value"] for c in ctx.cookies() if "zhipin" in c.get("domain", "")}
 	ua = page.evaluate("navigator.userAgent")
+	_prepare_logged_in_page(page, target_url=GEEK_JOB_PAGE_URL)
+	all_cookies = {c["name"]: c["value"] for c in ctx.cookies() if "zhipin" in c.get("domain", "")}
+	stoken = all_cookies.get("__zp_stoken__", "") or _extract_stoken(page)
 
 	page.close()
 	pw.stop()
 
-	return {"cookies": all_cookies, "stoken": "", "user_agent": ua}
+	return {"cookies": all_cookies, "stoken": stoken, "user_agent": ua}
 
 
 def login_via_browser(*, timeout: int = 120) -> dict[str, Any]:
@@ -124,14 +129,15 @@ def login_via_browser(*, timeout: int = 120) -> dict[str, Any]:
 		print("检测到登录成功，正在提取凭证...", file=sys.stderr)
 		time.sleep(_POST_LOGIN_WAIT)
 
-		# 跳转主站提取完整 cookies 和 stoken
-		page.goto(HOME_URL, wait_until="domcontentloaded")
-		page.wait_for_load_state("networkidle")
+		# 跳转主站提取完整 cookies 和 stoken。
+		# BOSS 首页常驻轮询较多，networkidle 在部分 macOS 环境会一直等不到，
+		# 因此这里改为尽力等待，不把“页面仍有后台请求”误判成登录失败。
+		_prepare_logged_in_page(page)
 
 		cookies_list = context.cookies()
 		cookies = {c["name"]: c["value"] for c in cookies_list}
 		user_agent = page.evaluate("navigator.userAgent")
-		stoken = _extract_stoken(page)
+		stoken = cookies.get("__zp_stoken__", "") or _extract_stoken(page)
 
 		browser.close()
 
@@ -153,10 +159,7 @@ def refresh_stoken_via_cdp(cdp_url: str | None = None) -> str:
 	ctx = browser.contexts[0] if browser.contexts else browser.new_context()
 	page = ctx.new_page()
 
-	try:
-		page.goto(HOME_URL, wait_until="commit", timeout=15000)
-	except Exception:
-		pass
+	_prepare_logged_in_page(page, target_url=GEEK_JOB_PAGE_URL)
 	time.sleep(_STOKEN_GENERATION_WAIT)
 
 	stoken = _extract_stoken(page)
@@ -178,12 +181,32 @@ def refresh_stoken(cookies: dict[str, Any], user_agent: str) -> str:
 			for name, value in cookies.items()
 		])
 		page = context.new_page()
-		page.goto(HOME_URL)
-		page.wait_for_load_state("networkidle")
-		stoken = _extract_stoken(page)
+		_prepare_logged_in_page(page)
+		page_cookies = {c["name"]: c["value"] for c in context.cookies()}
+		stoken = page_cookies.get("__zp_stoken__", "") or _extract_stoken(page)
 		browser.close()
 
 	return stoken
+
+
+def _prepare_logged_in_page(page: Any, *, target_url: str = HOME_URL) -> None:
+	"""登录后尽力打开主站并等待基础文档可用。
+
+	这里故意不强依赖 networkidle：
+	首页常有持续轮询，请求不静默并不代表登录失败。
+	"""
+	try:
+		page.goto(target_url, wait_until="commit", timeout=_NAV_TIMEOUT_MS)
+	except Exception:
+		pass
+	try:
+		page.wait_for_load_state("domcontentloaded", timeout=_POST_NAV_WAIT_MS)
+	except Exception:
+		pass
+	try:
+		page.wait_for_load_state("networkidle", timeout=_POST_NAV_WAIT_MS)
+	except Exception:
+		pass
 
 
 def _extract_stoken(page: Any) -> str:

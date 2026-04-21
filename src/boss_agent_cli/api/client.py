@@ -170,6 +170,18 @@ class BossClient:
 				f"建议：以 --remote-debugging-port=9222 启动 Chrome 后重试（CDP 模式可规避风控检测）",
 				is_cdp=is_cdp,
 			)
+		if code == endpoints.CODE_STOKEN_EXPIRED:
+			msg = result.get("message", "stoken 已过期或浏览器环境未完成初始化")
+			raise RuntimeError(
+				f"BOSS 请求被拒 (code {code}): {msg}。"
+				"可重试；若仍失败，请重新执行 boss login --cdp。"
+			)
+		if code == endpoints.CODE_RATE_LIMITED:
+			msg = result.get("message", "请求过于频繁")
+			raise RuntimeError(f"BOSS 请求受限 (code {code}): {msg}")
+		if isinstance(code, int) and code not in (None, endpoints.CODE_SUCCESS):
+			msg = result.get("message", "未知错误")
+			raise RuntimeError(f"BOSS API 返回错误 (code {code}): {msg}")
 		return result
 
 	# ── Public API ───────────────────────────────────────────────────

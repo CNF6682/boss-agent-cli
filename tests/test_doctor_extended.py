@@ -2,9 +2,11 @@
 
 import json
 import sys
+from pathlib import Path
 from unittest.mock import patch, MagicMock
 
 from click.testing import CliRunner
+from boss_agent_cli.commands.doctor import _find_browser_binary
 from boss_agent_cli.main import cli
 
 
@@ -112,6 +114,17 @@ def test_python_version_satisfies(tmp_path):
 	code, parsed = _invoke_doctor(tmp_path)
 	python_check = _find_check(parsed["data"]["checks"], "python")
 	assert python_check["status"] == "ok"
+
+
+@patch("boss_agent_cli.commands.doctor.shutil.which", return_value=None)
+def test_find_browser_binary_supports_macos_app_bundle(_mock_which, monkeypatch):
+	chrome_app = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+	monkeypatch.setattr(
+		Path,
+		"exists",
+		lambda self: self == chrome_app,
+	)
+	assert _find_browser_binary() == str(chrome_app)
 
 
 # ── 3. 依赖缺失 ─────────────────────────────────────────────────────

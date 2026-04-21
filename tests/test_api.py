@@ -142,6 +142,32 @@ def test_account_risk_error_not_raised_on_success():
 	client.close()
 
 
+def test_browser_request_raises_runtime_error_on_code_37():
+	"""_browser_request 收到 code 37 时不应被静默吞掉。"""
+	from unittest.mock import MagicMock
+	from boss_agent_cli.api.client import BossClient
+
+	auth = MagicMock()
+	auth.get_token.return_value = {"cookies": {}, "user_agent": "ua", "stoken": "s"}
+	client = BossClient(auth)
+
+	mock_browser = MagicMock()
+	mock_browser.request.return_value = {
+		"code": 37,
+		"message": "您的环境存在异常.",
+		"zpData": {},
+	}
+	client._browser_session = mock_browser
+
+	import pytest
+	with pytest.raises(RuntimeError) as exc_info:
+		client._browser_request("GET", "/wapi/zpgeek/search/joblist.json")
+
+	assert "code 37" in str(exc_info.value)
+	assert "环境存在异常" in str(exc_info.value)
+	client.close()
+
+
 def test_job_card_httpx_returns_result():
 	"""job_card_httpx 成功时返回 httpx 通道结果。"""
 	from unittest.mock import MagicMock, patch

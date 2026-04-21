@@ -140,3 +140,47 @@ def test_try_connect_creates_new_context_when_none_exists():
 	mock_new_context.add_cookies.assert_called_once()
 	cookies_arg = mock_new_context.add_cookies.call_args[0][0]
 	assert any(c["name"] == "wt2" for c in cookies_arg)
+
+
+def test_prepare_home_page_tolerates_networkidle_timeout():
+	page = MagicMock()
+	page.wait_for_load_state.side_effect = [None, TimeoutError("Timeout 30000ms exceeded.")]
+
+	BrowserSession._prepare_page(page, "https://www.zhipin.com/")
+
+	page.goto.assert_called_once()
+	assert page.wait_for_load_state.call_count == 2
+
+
+def test_ensure_referer_page_navigates_to_absolute_url():
+	session = BrowserSession(cookies={}, user_agent="ua")
+	session._page = MagicMock()
+	session._page.url = "https://www.zhipin.com/"
+
+	referer_url = session._ensure_referer_page("/web/geek/job")
+
+	assert referer_url == "https://www.zhipin.com/web/geek/job"
+	session._page.goto.assert_called_once()
+
+
+def test_start_headless_tolerates_networkidle_timeout():
+	session = BrowserSession(cookies={"wt2": "abc"}, user_agent="ua")
+	session._pw = MagicMock()
+
+	mock_browser = MagicMock()
+	mock_context = MagicMock()
+	mock_page = MagicMock()
+	mock_page.wait_for_load_state.side_effect = [None, TimeoutError("Timeout 30000ms exceeded.")]
+	mock_context.new_page.return_value = mock_page
+	mock_browser.new_context.return_value = mock_context
+	session._pw.chromium.launch.return_value = mock_browser
+
+	try:
+		session._start_headless()
+	except TimeoutError:
+		assert False, "_start_headless should tolerate page stabilization timeout"
+
+	assert session._started is True
+	assert session._is_cdp is False
+	assert session._page is mock_page
+	mock_context.add_cookies.assert_called_once()
